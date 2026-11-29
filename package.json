@@ -8,7 +8,7 @@
   "scripts": {
     "build": "node vercel-build.mjs",
     "start": "node tools/serve.mjs",
-    "test": "node tests/quality.test.mjs && node tests/gate.test.mjs && node tests/hardening.test.mjs && node --test tests/analytics.test.mjs tests/marketdata.test.mjs tests/short.test.mjs && node tests/backtest.mjs",
+    "test": "node tests/quality.test.mjs && node tests/gate.test.mjs && node tests/hardening.test.mjs && node tests/deep-review.test.mjs && node --test tests/analytics.test.mjs tests/marketdata.test.mjs tests/short.test.mjs && node tests/backtest.mjs",
     "test:quick": "node tests/quality.test.mjs && node tests/gate.test.mjs"
   },
   "engines": {

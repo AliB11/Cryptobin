@@ -309,6 +309,7 @@ node --test tests/analytics.test.mjs   # توابع خالص تحلیل کندل
 node --test tests/marketdata.test.mjs  # کش، بودجه‌ی فراخوان، صف، مشتقات، OI، تاریخچه‌ی کلان
 node --test tests/short.test.mjs       # موتور شورت: هندسه، ایمنی، ماندگاری، CSV
 node tests/hardening.test.mjs          # ۲۳ آزمون قفل‌کننده‌ی رفعِ نقص‌های بررسی ۳۶۰ درجه (شامل داده‌ی آلوده‌ی حافظه: اعلان، مقایسه، کارنامه، ریسک، قالب‌کننده‌ها، قیمت‌های بسیار کوچک)
+node tests/deep-review.test.mjs        # ۱۱ آزمون رگرسیون بازبینی عمیق (نصب پوسته‌ی SW، مسابقه‌ی نمودار مودال، 429 غنی‌سازی، CSV، تله‌ی فوکوس، …)
 node tests/backtest.mjs                # بک‌تست walk-forward (بدون شبکه) با داوری قاعده‌ها + جدول پوشش مسیرها
 ```
 
