@@ -1,7 +1,10 @@
 // Shell assets are immutable within a release: deploy with a new cache version.
-const CACHE='cryptobin-shell-v11';
+const CACHE='cryptobin-shell-v12';
 const SHELL=['./','./index.html','./style.css','./analytics.js','./market-data.js','./short-engine.js','./app.js','./indicator-worker.js'];
-self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting())));
+/* cache:'reload' از کش HTTP مرورگر عبور می‌کند: اسکریپت‌ها روی ورسل max-age=300 و
+   stale-while-revalidate دارند، پس addAll ساده می‌توانست app.js نسخه‌ی قبل را از کش
+   HTTP بردارد و کنار index.html تازه در پوسته‌ی نسخه‌ی جدید «قفل» کند (پوسته‌ی مخلوط). */
+self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL.map(u=>new Request(u,{cache:'reload'})))).then(()=>self.skipWaiting())));
 self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('cryptobin-shell-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',event=>{
   if(event.request.method!=='GET'||new URL(event.request.url).origin!==location.origin)return;

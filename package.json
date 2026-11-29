@@ -1,6 +1,6 @@
 {
   "name": "cryptobin",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "private": true,
   "description": "کریپتوبین — داشبورد فارسی تحلیل تکنیکال بازار رمزارز. کاملاً استاتیک و سمت کلاینت، بدون بک‌اند و بدون وابستگی نصب‌شدنی.",
   "homepage": "https://github.com/AliB11/Cryptobin#readme",
