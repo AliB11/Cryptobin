@@ -59,7 +59,8 @@ const state = {coins:[], global:null, fng:null, filter:'all', q:'', sort:'buy', 
 try{
   const v=localStorage.getItem(LS_KEYS.view); if(v==='cards'||v==='table') state.view=v;
   const s=localStorage.getItem(LS_KEYS.sort); if(s) state.sort=s;
-  const f=localStorage.getItem(LS_KEYS.filter); if(f) state.filter=f;
+  /* فیلتر ناشناخته (نسخه‌ی دیگر/ویرایش دستی) کل فهرست را خالی نشان می‌داد */
+  const f=localStorage.getItem(LS_KEYS.filter); if(f==='all'||Object.prototype.hasOwnProperty.call(CATS,f)) state.filter=f;
 }catch(e){}
 
 /* ---------------------------------------------------------------------
@@ -370,18 +371,32 @@ async function runEnrichment(){
   const ageO = MD.cacheAge('ohlc', id), ageC = MD.cacheAge('chart', id);
   const t = Date.now();
   if(!MD.canEnrich(t)) return 0;          // بودجه اجازه نمی‌دهد — خطای ارز نیست
-  let got = 0, failed = 0;
+  let got = 0, failed = 0, limited = false;
   const md = coin.md || {};
+  /* 429 یعنی «سهمیه‌ی CoinGecko تمام شد»، نه «داده‌ی این ارز خراب است». قبلاً
+     پاسخ 429 مثل خطای ارز شمرده می‌شد: پس‌روی نمایی بودجه هرگز فعال نمی‌شد (همان
+     سهمیه‌ای که واکشی اصلی بازار هم به آن نیاز دارد مدام سوزانده می‌شد) و ارزِ
+     بی‌تقصیر به cool‌دان و نهایتاً رهاشدگی ۲۴ ساعته می‌افتاد. */
+  const rateLimited = r => !!(r && r.__error && r.status === 429);
   if(ageO == null || ageO > MD.TTL.ohlc){
     MD.noteCall(t);
-    const ohlc = MD.rowsToCandles(await MD.getJSON(`${API}/coins/${encodeURIComponent(id)}/ohlc?vs_currency=usd&days=30`, 15000));
-    if(ohlc){ MD.cacheSet('ohlc', id, ohlc); md.ohlc = ohlc; got++; } else failed++;
+    const raw = await MD.getJSON(`${API}/coins/${encodeURIComponent(id)}/ohlc?vs_currency=usd&days=30`, 15000);
+    if(rateLimited(raw)){ limited = true; MD.backoffOn(true); }
+    else {
+      const ohlc = MD.rowsToCandles(raw);
+      if(ohlc){ MD.cacheSet('ohlc', id, ohlc); md.ohlc = ohlc; got++; } else failed++;
+    }
   }
-  if((ageC == null || ageC > MD.TTL.chart) && MD.canEnrich(Date.now())){
+  if(!limited && (ageC == null || ageC > MD.TTL.chart) && MD.canEnrich(Date.now())){
     MD.noteCall(Date.now());
-    const s = MD.priceVolumeSeries(await MD.getJSON(`${API}/coins/${encodeURIComponent(id)}/market_chart?vs_currency=usd&days=7`, 15000));
-    if(s){ MD.cacheSet('chart', id, s); md.series = s; got++; } else failed++;
+    const raw = await MD.getJSON(`${API}/coins/${encodeURIComponent(id)}/market_chart?vs_currency=usd&days=7`, 15000);
+    if(rateLimited(raw)){ limited = true; MD.backoffOn(true); }
+    else {
+      const s = MD.priceVolumeSeries(raw);
+      if(s){ MD.cacheSet('chart', id, s); md.series = s; got++; } else failed++;
+    }
   }
+  if(got && !limited) MD.backoffOn(false);   // موفقیت ⇒ پس‌روی به‌تدریج نصف می‌شود
   if(got){
     md.at = Date.now();
     coin.md = md;
@@ -389,7 +404,7 @@ async function runEnrichment(){
     coin.a = analyze(coin);
     applyMarketContext();
   }
-  if(failed && !got) MD.fail(id);
+  if(failed && !got && !limited) MD.fail(id);
   if(MD.cacheAge('ohlc', id) != null && MD.cacheAge('chart', id) != null) MD.dropFromQueue(id);
   return got;
 }
@@ -1129,8 +1144,8 @@ function exportShortCSV(){
   updateShortPlans();
   const rows=[['side','version','symbol','state','lane','score','entry','stop','tp1','tp2','rr','rrNow','reasons']];
   state.coins.filter(tradable).forEach(c=>{const p=c.a.plans?.short;if(p)rows.push(['short',p.version,c.symbol,p.state,p.lane||'pullback',p.score,p.entry,p.stop,p.tp1,p.tp2,p.rr,p.rrNow,p.gate.reasons.join(' | ')]);});
-  // Neutralize spreadsheet formula injection in untrusted asset names/symbols.
-  const cell=v=>'"'+String(v??'').replace(/^[=+@-]/,"'$&").replace(/"/g,'""')+'"';
+  // Neutralize spreadsheet formula injection in untrusted asset names/symbols (numbers stay numeric).
+  const cell=v=>'"'+csvSafe(v).replace(/"/g,'""')+'"';
   const blob=new Blob(['\uFEFF'+rows.map(r=>r.map(cell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8;'});
   const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='cryptobin_short_plans.csv';document.body.appendChild(link);link.click();document.body.removeChild(link);setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
@@ -1447,7 +1462,9 @@ async function loadAll(manual=false){
   }catch(e){
     state.liveData=false;
     $('#dot').classList.add('err');
-    if(e&&e.status===429){ mon.backoff=Math.min((mon.backoff||1)*2,8); mon.left=mon.iv*mon.backoff; toast('⏳ محدودیت نرخ CoinGecko؛ بررسی بعدی با تأخیر انجام می‌شود',5000); } else { mon.backoff=1; }
+    if(e&&e.status===429){ mon.backoff=Math.min((mon.backoff||1)*2,8); mon.left=mon.iv*mon.backoff;
+      /* سهمیه‌ی CoinGecko بین واکشی اصلی و لایه‌ی غنی‌سازی مشترک است */
+      if(typeof MarketData!=='undefined'){ try{ MarketData.backoffOn(true); }catch(_){} } toast('⏳ محدودیت نرخ CoinGecko؛ بررسی بعدی با تأخیر انجام می‌شود',5000); } else { mon.backoff=1; }
     let cache=null; try{ cache=JSON.parse(localStorage.getItem(LS_KEYS.cache)||'null'); }catch(_){ cache=null; }
     const age=cache?.t ? Date.now()-cache.t : Infinity;
     const cachedCoins=marketRows(cache?.coins);
@@ -1542,7 +1559,10 @@ function buildSummary(){
   if(R) L.push(`🧭 رژیم بازار: ${R.label} (امتیاز ${R.pts>0?'+':''}${R.pts})`);
   if(G) L.push(`🚦 دروازه‌ی رژیم: ${GATE_STATES[G.state].label}${G.reasons&&G.reasons.length?' — '+G.reasons[0]:''}`);
   const f=fngValue(); if(f!=null) L.push(`😱 شاخص ترس و طمع: ${f}`);
-  if(R&&Number.isFinite(R.breadth)) L.push(`📊 گستردگی بازار: ${Math.round(R.breadth*100)}٪ ارزها بالای میانگین ۲۰ روزه`);
+  /* R.breadth سهم سیگنال‌های خرید است و R.above سهم ارزهای بالای SMA20؛ برچسب قبلی
+     عدد اولی را با معنای دومی چاپ می‌کرد. SMA20 روی داده‌ی ساعتی است، نه «۲۰ روزه». */
+  if(R&&Number.isFinite(R.breadth)) L.push(`📊 گستردگی سیگنال: ${Math.round(R.breadth*100)}٪ ارزها در طبقه‌ی خرید/خرید قوی`);
+  if(R&&Number.isFinite(R.above)) L.push(`🧭 ${Math.round(R.above*100)}٪ ارزها بالای SMA20 (ساعتی)`);
   const top=bestList(5).filter(c=>shortCoinFresh(c)).slice(0,3);
   if(top.length){
     L.push('🏆 بهترین قیمت‌های خرید:');
@@ -1818,6 +1838,16 @@ async function openModal(id){
   $('#modal').classList.add('open'); document.body.style.overflow='hidden';
   renderModalInfo(c); $('#mclose').focus(); await loadAndDrawChart();
 }
+const FOCUSABLE='a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+function trapModalFocus(e){
+  const box=document.querySelector('#modal .mbox'); if(!box||typeof box.querySelectorAll!=='function') return;
+  const f=[...box.querySelectorAll(FOCUSABLE)].filter(el=>!el.closest||!el.closest('[hidden]'));
+  if(!f.length){ e.preventDefault(); return; }
+  const first=f[0], lastEl=f[f.length-1], act=document.activeElement;
+  const inside=act&&typeof box.contains==='function'&&box.contains(act);
+  if(e.shiftKey&&(act===first||!inside)){ e.preventDefault(); lastEl.focus(); }
+  else if(!e.shiftKey&&(act===lastEl||!inside)){ e.preventDefault(); first.focus(); }
+}
 function closeModal(){
   $('#modal').classList.remove('open'); document.body.style.overflow='';
   stopReplay();   // بازپخش کارنامه فقط داخل مودال معنا دارد
@@ -1887,14 +1917,36 @@ function renderModalInfo(c){
   $('#mmkt').innerHTML=[['ارزش بازار',fmtBig(c.market_cap)],['حجم ۲۴h',fmtBig(c.total_volume)],['حجم/ارزش',Number.isFinite(a.volRatio)?(a.volRatio*100).toFixed(1)+'%':'—'],['سقف ۲۴h',fmtP(c.high_24h)],['کف ۲۴h',fmtP(c.low_24h)],['ATH',fmtP(c.ath)],['فاصله از ATH',pct(c.ath_change_percentage,1)],['عرضه در گردش',fmtN(c.circulating_supply,0)],['عرضه کل',c.total_supply?fmtN(c.total_supply,0):'∞'],['تغییر ۳۰ روزه',pct(a.ch30,1)],['قدرت نسبی ۷d',pct(a.rs7,1)],['بتا به BTC',a.beta!=null?a.beta.toFixed(2)+'×':'—']].map(([k,v])=>`<div>${esc(k)}<b>${v}</b></div>`).join('');
 }
 
+/* ردیف‌های market_chart پیش از ذخیره اعتبارسنجی می‌شوند: پاسخ بدون prices قبلاً
+   undefined را در کش می‌گذاشت و d.map بعدی استثنای بی‌دست (unhandled) می‌داد. */
+function chartRows(d){
+  const rows=Array.isArray(d?.prices)?d.prices:[];
+  return rows.filter(x=>Array.isArray(x)&&Number.isFinite(x[0])&&Number.isFinite(x[1])&&x[1]>0);
+}
 async function loadAndDrawChart(){
-  const c=state.modalCoin; let prices, times;
-  if(state.tf===7){ prices=c.a.prices; const now=Date.now(); times=prices.map((_,i)=>now-(prices.length-1-i)*3600e3); }
+  const c=state.modalCoin; if(!c||!c.a) return;
+  const tf=state.tf; let prices, times;
+  if(tf===7){ prices=c.a.prices||[]; const now=Date.now(); times=prices.map((_,i)=>now-(prices.length-1-i)*3600e3); }
   else {
-    const key=c.id+'_'+state.tf;
-    if(!state.chartCache[key]){ try{ const d=await getJSON(`${API}/coins/${encodeURIComponent(c.id)}/market_chart?vs_currency=usd&days=${state.tf}`); const ks=Object.keys(state.chartCache); if(ks.length>30) delete state.chartCache[ks[0]]; state.chartCache[key]=d.prices; }catch(e){ toast('⚠️ بارگذاری تایم‌فریم بلند ممکن نشد (محدودیت API)؛ نمایش ۷ روزه'); state.tf=7; document.querySelectorAll('.tf').forEach(b=>{ const on=b.dataset.d==='7'; b.classList.toggle('active',on); b.setAttribute('aria-pressed', on?'true':'false'); }); return loadAndDrawChart(); } }
+    const key=c.id+'_'+tf;
+    if(!state.chartCache[key]){
+      let rows=[];
+      try{ rows=chartRows(await getJSON(`${API}/coins/${encodeURIComponent(c.id)}/market_chart?vs_currency=usd&days=${tf}`)); }catch(e){ rows=[]; }
+      /* مسابقه: تا رسیدن پاسخ، کاربر ممکن است مودال را بسته، ارز دیگری باز کرده یا
+         تایم‌فریم را عوض کرده باشد. رسم در آن حالت قیمت‌های ارز «الف» را با سطوح
+         تحلیل ارز «ب» روی یک نمودار می‌نشاند؛ پس پاسخ کهنه فقط کش می‌شود، رسم نه. */
+      const stale=state.modalCoin?.id!==c.id||state.tf!==tf||!$('#modal').classList.contains('open');
+      if(rows.length<2){
+        if(stale) return;
+        toast('⚠️ بارگذاری تایم‌فریم بلند ممکن نشد (محدودیت API)؛ نمایش ۷ روزه'); state.tf=7; document.querySelectorAll('.tf').forEach(b=>{ const on=b.dataset.d==='7'; b.classList.toggle('active',on); b.setAttribute('aria-pressed', on?'true':'false'); }); return loadAndDrawChart();
+      }
+      const ks=Object.keys(state.chartCache); if(ks.length>30) delete state.chartCache[ks[0]]; state.chartCache[key]=rows;
+      if(stale) return;
+    }
     const d=state.chartCache[key]; prices=d.map(x=>x[1]); times=d.map(x=>x[0]);
   }
+  /* نمودار با کمتر از دو نقطه معنا ندارد (تقسیم بر n-1=0 و Math.min روی آرایه‌ی خالی) */
+  if(prices.length<2){ mainMeta=null; return; }
   drawMain(prices,times); drawRSI(prices); drawMACD(prices);
 }
 
@@ -2182,7 +2234,7 @@ function detectEvents(){
         pushAlert(c,'buy',`ارتقا به «خرید قوی» (امتیاز تکنیکال ${a.score} • خرید ${a.buyScore})${halfOpen?' — دروازه بسته است':''}`, halfOpen?'#fbbf24':'#00e676', !halfOpen); fresh++;
       }
       if(pv.buyScore<74 && a.buyScore>=74 && pass('buy') && allowed){
-        pushAlert(c,'buy',`امتیاز فرصت خرید به ${a.buyScore} (${esc(a.grade)}) رسید — ${a.buyStateTxt}${halfOpen?' — دروازه بسته':''}`, '#4ade80', !halfOpen); fresh++;
+        pushAlert(c,'buy',`امتیاز فرصت خرید به ${a.buyScore} (${a.grade}) رسید — ${a.buyStateTxt}${halfOpen?' — دروازه بسته':''}`, '#4ade80', !halfOpen); fresh++;
       }
       if(pv.macdCross!=='bull' && a.macdCross==='bull' && pass('sig')){
         pushAlert(c,'sig','کراس صعودی MACD ✨ — مومنتوم برگشتی', '#4ade80', false); fresh++;
@@ -2720,12 +2772,20 @@ function renderCalc(c){
 }
 
 /* ------------------------- خروجی CSV ------------------------- */
+/* خنثی‌سازی فرمول فقط برای متن: قبلاً هر عدد منفی («-3.21» در ستون‌های فاصله تا
+   ورود، قدرت نسبی و پیش‌بینی) هم با «'» شروع می‌شد و در اکسل به متن تبدیل
+   می‌شد. عدد واقعی دست‌نخورده می‌ماند؛ متنِ شروع‌شده با = + - @ تب یا CR خنثی می‌شود. */
+function csvSafe(v){
+  const t=String(v==null?'':v);
+  if(/^-?\d+(\.\d+)?(e[-+]?\d+)?$/i.test(t)) return t;
+  return t.replace(/^[=+@\-\t\r]/,"'$&");
+}
 function exportCSV(){
   const l=bestList(25);
   if(!l.length){ toast('⚠️ هنوز داده‌ای برای خروجی وجود ندارد'); return; }
   const head=['رتبه','نام','نماد','رتبه بازار','قیمت فعلی (USD)','بهترین قیمت خرید','کف محدوده','سقف محدوده','فاصله تا ورود %','وضعیت ورود','دروازه‌ی رژیم','دلیل دروازه','پله ۱','پله ۲','پله ۳','میانگین ورود','حد ضرر','هدف ۱','هدف ۲','ریسک/بازده','ریسک/بازده با قیمت فعلی','قدرت نسبی ۷روزه به BTC %','امتیاز خرید','درجه','امتیاز تکنیکال','طبقه','RSI','پیش‌بینی ۷ روزه %','اطمینان %','نوسان روزانه %','ارزش بازار'];
   /* خنثی‌سازی فرمول: اکسل نام/نماد شروع‌شده با = + @ - را اجرا می‌کند. */
-  const cell=v=>{ const t=String(v==null?'':v).replace(/^[=+@\-]/,"'$&"); return /[\",\n;]/.test(t)? '"'+t.replace(/"/g,'""')+'"' : t; };
+  const cell=v=>{ const t=csvSafe(v); return /[\",\n\r;]/.test(t)? '"'+t.replace(/"/g,'""')+'"' : t; };
   const rows=l.map((c,i)=>{ const a=c.a; return [i+1,c.name,c.symbol.toUpperCase(),c.market_cap_rank,
     c.current_price,a.entry,a.entryLo,a.entryHi,a.entryGap.toFixed(2),a.buyStateTxt,
     a.gate&&!a.gate.exempt?GATE_STATES[a.gate.state].short:'مستثنا', a.gate?a.gate.reasons.join(' | '):'',
@@ -2774,6 +2834,8 @@ $('#replayBar')?.addEventListener?.('click',e=>{ const b=e.target.closest?.('[da
 $('#replayBar')?.addEventListener?.('input',e=>{ const b=e.target.closest?.('[data-rp]'); if(!b) return; if(b.dataset.rp==='seek') replayControl('seek',b.value); else if(b.dataset.rp==='speed') replayControl('speed',b.value); });
 document.addEventListener('keydown',e=>{
   if(e.key==='Escape' && $('#modal').classList.contains('open')){ closeModal(); return; }
+  /* تله‌ی فوکوس: مودال aria-modal است ولی Tab قبلاً به صفحه‌ی پشت آن فرار می‌کرد */
+  if(e.key==='Tab' && $('#modal').classList.contains('open')){ trapModalFocus(e); return; }
   // کارت‌ها و ردیف‌های پویای کلیک‌پذیر باید با صفحه‌کلید نیز فعال شوند.
   if((e.key==='Enter'||e.key===' ') && e.target?.dataset?.action && e.target.tagName!=='BUTTON'){
     e.preventDefault(); e.target.click();
@@ -2793,9 +2855,20 @@ document.addEventListener('keydown',e=>{
 });
 document.querySelectorAll('.tf').forEach(b=>b.onclick=()=>{ state.tf=+b.dataset.d; document.querySelectorAll('.tf').forEach(x=>{ const on=x===b; x.classList.toggle('active',on); x.setAttribute('aria-pressed', on?'true':'false'); }); loadAndDrawChart(); });
 ['ovSma20','ovSma50','ovBB','ovPred','ovShort','ovPlan'].forEach(id=>{ const el=$('#'+id); if(el) el.onchange=()=>loadAndDrawChart(); });
-let rz; window.addEventListener('resize',()=>{ clearTimeout(rz); rz=setTimeout(()=>{ renderList(); if($('#modal').classList.contains('open')) loadAndDrawChart(); },200); });
+/* در موبایل، جمع/باز شدن نوار آدرس هنگام اسکرول رویداد resize (فقط ارتفاع) می‌دهد؛
+   بازسازی ۱۰۰ کارت در هر اسکرول باعث پرش و اجرای دوباره‌ی انیمیشن‌ها می‌شد. فقط
+   تغییر عرض، اسپارک‌لاین‌ها و نمودار را از نو می‌کشد. */
+let rz, lastW=(typeof window!=='undefined'&&window.innerWidth)||0;
+window.addEventListener('resize',()=>{ clearTimeout(rz); rz=setTimeout(()=>{ const w=window.innerWidth||0; if(w===lastW) return; lastW=w; renderList(); if($('#modal').classList.contains('open')) loadAndDrawChart(); },200); });
 
 /* ------------------------- Boot ------------------------- */
+/* کنترل‌های نمایش باید همان حالتی را نشان دهند که از حافظه بازیابی شد؛ قبلاً
+   نمای «جدول» یا مرتب‌سازی ذخیره‌شده اعمال می‌شد ولی دکمه/فهرست روی پیش‌فرض می‌ماند. */
+function syncViewUI(){
+  const sel=$('#sort'); if(sel) sel.value=state.sort;
+  const vt=$('#viewToggle');
+  if(vt) vt.querySelectorAll('button').forEach(x=>{ const on=x.dataset.v===state.view; x.classList.toggle('active',on); x.setAttribute('aria-pressed', on?'true':'false'); });
+}
 function initMonUI(){
   $('#swMon').classList.toggle('on', mon.on); $('#swMon').setAttribute('aria-checked', mon.on?'true':'false');
   $('#monPill').classList.toggle('off', !mon.on);
@@ -2838,10 +2911,20 @@ updateMdStatus();
 renderAlerts();
 renderPerf();
 syncGateUI();
+syncViewUI();
 initMonUI();
 initShortUI();
 initSideUI();
 setMon(mon.on);
 loadAll();
 setInterval(tick, 1000);
-document.addEventListener('visibilitychange',()=>{ if(!document.hidden && mon.on && mon.left>mon.iv-2) loadAll(false); });
+/* بازگشت به تب: مرورگر تایمرهای تب پنهان را کُند می‌کند، پس شمارش معکوس عقب
+   می‌ماند. شرط قبلی (mon.left>mon.iv-2) تقریباً هیچ‌وقت برقرار نبود و داده‌ی
+   کهنه تا پایان شمارش روی صفحه می‌ماند. اکنون اگر عمر داده از فاصله‌ی پایش
+   گذشته باشد (و در پس‌روی 429 نباشیم) همان لحظه واکشی می‌شود. */
+function dueOnVisible(now=Date.now()){
+  if(!mon.on || state.loading || (mon.backoff||1)>1) return false;
+  const age=now-(Number.isFinite(state.dataAt)?state.dataAt:0);
+  return age>=mon.iv*1000;
+}
+document.addEventListener('visibilitychange',()=>{ if(!document.hidden && dueOnVisible()){ mon.left=mon.iv; loadAll(false); } });
