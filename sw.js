@@ -1,5 +1,5 @@
 // Shell assets are immutable within a release: deploy with a new cache version.
-const CACHE='cryptobin-shell-v12';
+const CACHE='cryptobin-shell-v13';
 const SHELL=['./','./index.html','./style.css','./analytics.js','./market-data.js','./short-engine.js','./app.js','./indicator-worker.js'];
 /* cache:'reload' از کش HTTP مرورگر عبور می‌کند: اسکریپت‌ها روی ورسل max-age=300 و
    stale-while-revalidate دارند، پس addAll ساده می‌توانست app.js نسخه‌ی قبل را از کش
