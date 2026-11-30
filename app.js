@@ -290,7 +290,14 @@ function debounce(fn,ms){ let t; return (...a)=>{ clearTimeout(t); t=setTimeout(
 function SMA(a,n){ const o=new Array(a.length).fill(null); let s=0; for(let i=0;i<a.length;i++){ s+=a[i]; if(i>=n) s-=a[i-n]; if(i>=n-1) o[i]=s/n; } return o; }
 function EMA(a,n){ const o=new Array(a.length).fill(null); const k=2/(n+1); let p=null; for(let i=0;i<a.length;i++){ if(a[i]==null) continue; p = p==null? a[i] : a[i]*k+p*(1-k); if(i>=n-1) o[i]=p; } return o; }
 function RSI(a,n=14){ const o=new Array(a.length).fill(null); let g=0,l=0; for(let i=1;i<a.length;i++){ const d=a[i]-a[i-1]; if(i<=n){ if(d>0) g+=d; else l-=d; if(i===n){ g/=n; l/=n; o[i]=l===0?100:100-100/(1+g/l); } } else { g=(g*(n-1)+Math.max(d,0))/n; l=(l*(n-1)+Math.max(-d,0))/n; o[i]=l===0?100:100-100/(1+g/l); } } return o; }
-function MACD(a){ const e12=EMA(a,12), e26=EMA(a,26); const m=a.map((_,i)=> e12[i]!=null&&e26[i]!=null? e12[i]-e26[i] : null); const sig=EMA(m,9); const h=m.map((v,i)=> v!=null&&sig[i]!=null? v-sig[i]:null); return {macd:m,signal:sig,hist:h}; }
+/* خط سیگنال MACD (EMA 9 روی خودِ MACD) با گرم‌شدن استاندارد: تا وقتی ۹ مقدار
+   پیوسته‌ی MACD نیامده null است و نقطه‌ی شروع EMA میانگین ساده‌ی همان ۹ مقدار است.
+   قبلاً EMA(m,9) از اولین MACD (اندیس ۲۵) با «یک مقدار» شروع می‌شد و چون شرطِ i>=n-1
+   روی اندیس مطلق بود، از همان کندل خروجی می‌داد — یعنی سیگنال روز اول = خود MACD و
+   هیستوگرام صفر، و کراس‌های اوایل سری ساختگی بودند. همین پیاده‌سازی عیناً در
+   indicator-worker.js هم هست (آزمون برابری در tests/followup.test.mjs). */
+function SIGNAL_EMA(m,n=9){ const o=new Array(m.length).fill(null); const k=2/(n+1); let p=null, run=0, sum=0; for(let i=0;i<m.length;i++){ const v=m[i]; if(v==null||!Number.isFinite(v)){ if(p==null){ run=0; sum=0; } continue; } if(p==null){ run++; sum+=v; if(run===n){ p=sum/n; o[i]=p; } continue; } p=v*k+p*(1-k); o[i]=p; } return o; }
+function MACD(a){ const e12=EMA(a,12), e26=EMA(a,26); const m=a.map((_,i)=> e12[i]!=null&&e26[i]!=null? e12[i]-e26[i] : null); const sig=SIGNAL_EMA(m,9); const h=m.map((v,i)=> v!=null&&sig[i]!=null? v-sig[i]:null); return {macd:m,signal:sig,hist:h}; }
 function BB(a,n=20,k=2){ const m=SMA(a,n); const up=[],lo=[]; for(let i=0;i<a.length;i++){ if(m[i]==null){up.push(null);lo.push(null);continue;} let s=0; for(let j=i-n+1;j<=i;j++) s+=(a[j]-m[i])**2; const sd=Math.sqrt(s/n); up.push(m[i]+k*sd); lo.push(m[i]-k*sd);} return {mid:m,up,lo}; }
 function linreg(a){ const n=a.length; let sx=0,sy=0,sxy=0,sxx=0; for(let i=0;i<n;i++){ sx+=i; sy+=a[i]; sxy+=i*a[i]; sxx+=i*i; } const slope=(n*sxy-sx*sy)/(n*sxx-sx*sx); const mean=sy/n; return {slope, rel:slope/mean}; }
 function volatility(a){ const r=[]; for(let i=1;i<a.length;i++) r.push(Math.log(a[i]/a[i-1])); const m=r.reduce((x,y)=>x+y,0)/r.length; const v=Math.sqrt(r.reduce((x,y)=>x+(y-m)**2,0)/r.length); return v; }
@@ -337,7 +344,7 @@ async function refreshDerivatives(){
   MD.noteCall(t, 'deriv');
   const url = `${API}/derivatives`;
   const rows = await MD.getJSON(url, 15000);
-  if(!rows || rows.__error){ MD.backoffOn(rows && rows.status === 429); return false; }
+  if(!rows || rows.__error){ MD.backoffOn(MD.isRateLimited ? MD.isRateLimited(rows) : (rows && rows.status === 429)); return false; }
   const bySymbol = MD.derivativesBySymbol(rows);
   const count = Object.keys(bySymbol).length;
   if(!count) return false;
@@ -377,7 +384,8 @@ async function runEnrichment(){
      پاسخ 429 مثل خطای ارز شمرده می‌شد: پس‌روی نمایی بودجه هرگز فعال نمی‌شد (همان
      سهمیه‌ای که واکشی اصلی بازار هم به آن نیاز دارد مدام سوزانده می‌شد) و ارزِ
      بی‌تقصیر به cool‌دان و نهایتاً رهاشدگی ۲۴ ساعته می‌افتاد. */
-  const rateLimited = r => !!(r && r.__error && r.status === 429);
+  /* 429 واقعی، یا 429 بدون هدر CORS که مرورگر به خطای شبکه تبدیلش کرده (suspected429) */
+  const rateLimited = r => MD.isRateLimited ? MD.isRateLimited(r) : !!(r && r.__error && r.status === 429);
   if(ageO == null || ageO > MD.TTL.ohlc){
     MD.noteCall(t);
     const raw = await MD.getJSON(`${API}/coins/${encodeURIComponent(id)}/ohlc?vs_currency=usd&days=30`, 15000);
@@ -483,7 +491,9 @@ function deriveMarketData(c){
     }
     if(md.series && Array.isArray(md.series.p) && Array.isArray(md.series.v) && md.series.p.length >= 24){
       const hourly = A.candlesFromSeries(md.series.p, md.series.v, md.series.t);
-      out.candles1h = hourly.length;
+      /* فقط کندل‌هایی که حجم معتبر دارند شمرده می‌شوند: سری بی‌حجم (همه null)
+         نباید کیفیت داده را «کامل» نشان دهد، چون این سری فقط برای حجم آمده است. */
+      out.candles1h = hourly.filter(x => Number.isFinite(x[5])).length;
       out.volZ = A.volumeZ(hourly, 48);
       out.volRatioH = A.volumeRatio(hourly, 48);
       out.mfi = A.lastNum(A.mfi(hourly, 14));
@@ -1092,6 +1102,19 @@ function shortCycle(){
   saveShorts();renderShorts();
 }
 const SHORT_STATUS={blocked:'بدون ورود',waiting:'منتظر پولبک',ready:'آماده ورود',active:'فعال آزمایشی',half:'نصف بسته‌شده (سر‌به‌سر)',win:'هدف',be:'سر‌به‌سر پس از هدف',loss:'حد ضرر',expired:'سررسید',cancelled:'باطل‌شده'};
+/* ستون وضعیت تاریخچه‌ی شورت. موتور پس از بستن نیمه‌ی اول در TP1 وضعیت را «active»
+   نگه می‌دارد و فقط r.half='tp1' می‌گذارد (advance فقط waiting/active را جلو می‌برد)،
+   پس شرط قدیمی r.status==='half' هرگز برقرار نمی‌شد و این سلول مرده بود. حالا برای
+   رکورد فعالِ نیمه‌بسته (و رکورد قدیمیِ احتمالی با status='half') برچسب «نصف
+   بسته‌شده» و بازده ترکیبی تا الان نمایش داده می‌شود — همان فرمول r.ret در موتور:
+   realized1 (سهم وزن‌دار ۵۰٪ بسته‌شده) + نصف بازده باقی‌مانده از fill تا last. */
+function shortHistStatus(r){
+  const halfOpen=(r.status==='active'||r.status==='half')&&!!r.half;
+  const label=esc(SHORT_STATUS[halfOpen?'half':r.status]||r.status||'—');
+  if(!halfOpen||![r.fill,r.last,r.realized1].every(Number.isFinite)||r.fill<=0) return label;
+  const live=(r.fill-r.last)/r.fill*100*0.5+r.realized1;
+  return `${label} <small class="muted">${pct(live)} تا الان</small>`;
+}
 const SHORT_PILL={blocked:'ss-block',waiting:'ss-wait',ready:'ss-ready',active:'ss-ready',half:'ss-wait',win:'ss-ready',be:'ss-wait',loss:'ss-block',expired:'ss-wait',cancelled:'ss-block'};
 /* هندسه‌ی شورت آینه‌ی لانگ است: «ورود» یعنی فروش در این قیمت یا بالاتر */
 function shortGapPct(c,p){ if(!p?.valid) return null; const px=c.current_price; return px>=p.entryLo?0:(p.entry/px-1)*100; }
@@ -1138,7 +1161,7 @@ function renderShorts(){
   const netRecs=done.filter(r=>Number.isFinite(r.retNet));
   const avgNet=netRecs.length?netRecs.reduce((s,r)=>s+r.retNet,0)/netRecs.length:null;
   $('#shortStats').textContent=`کارنامه مستقل شورت • ${done.length} بسته • میانگین ناخالص ${pct(avg)}${avgNet!=null?` • خالص پس از کارمزد/فاندینگ ${pct(avgNet)}`:''} • ${shorts.records.filter(r=>r.status==='active').length} فعال • ${shorts.records.filter(r=>r.status==='waiting').length} منتظر${shorts.ladder?' • مدیریت پلکانی فعال است':''}`;
-  $('#shortHistory').innerHTML=[...shorts.records].sort((a,b)=>(b.closed||b.halfT||b.opened||b.created)-(a.closed||a.halfT||a.opened||a.created)).slice(0,30).map(r=>`<tr><td>${esc(r.sym.toUpperCase())} • شورت${r.ladder?' <small class="muted">پلکانی</small>':''}</td><td>${esc(SHORT_STATUS[r.status])}${r.status==='half'&&r.last!=null?` <small class="muted">${pct((r.fill-r.last)/r.fill*100*0.5+ r.realized1,true)} تا الان</small>`:''}</td><td>${fmtP(r.fill||r.entry)}</td><td>${fmtP(r.stop)}</td><td>${fmtP(r.tp1)}</td><td>${r.ret==null?'—':pct(r.ret)}${Number.isFinite(r.retNet)?`<small class="muted"> / ${pct(r.retNet)} خالص</small>`:''}</td><td><button class="rp-mini" data-action="replay" data-kind="short" data-id="${esc(r.id)}" title="بازپخش روی نمودار">🔁</button></td></tr>`).join('');
+  $('#shortHistory').innerHTML=[...shorts.records].sort((a,b)=>(b.closed||b.halfT||b.opened||b.created)-(a.closed||a.halfT||a.opened||a.created)).slice(0,30).map(r=>`<tr><td>${esc(r.sym.toUpperCase())} • شورت${r.ladder?' <small class="muted">پلکانی</small>':''}</td><td>${shortHistStatus(r)}</td><td>${fmtP(r.fill||r.entry)}</td><td>${fmtP(r.stop)}</td><td>${fmtP(r.tp1)}</td><td>${r.ret==null?'—':pct(r.ret)}${Number.isFinite(r.retNet)?`<small class="muted"> / ${pct(r.retNet)} خالص</small>`:''}</td><td><button class="rp-mini" data-action="replay" data-kind="short" data-id="${esc(r.id)}" title="بازپخش روی نمودار">🔁</button></td></tr>`).join('');
 }
 function exportShortCSV(){
   updateShortPlans();
@@ -1397,13 +1420,20 @@ function initSideUI(){
 }
 
 /* ------------------------- Data fetching ------------------------- */
+/* خطای شبکه‌ی CoinGecko از دید MarketData طبقه‌بندی می‌شود: 429 بدون هدر CORS در
+   مرورگر فقط یک TypeError است؛ اگر الگو «احتمالاً محدودیت نرخ» باشد، e.suspected429
+   روشن می‌شود تا loadAll همان مسیر پس‌روی 429 واقعی را بگیرد (جزئیات در market-data.js). */
 async function getJSON(url){
+  const MD=(typeof MarketData!=='undefined')?MarketData:null;
+  const note=o=>{ if(MD&&MD.noteNet){ try{ MD.noteNet(url,o); }catch(_){} } };
   const controller=new AbortController();
   const timer=setTimeout(()=>controller.abort(),15000);
   try{
-    const r=await fetch(url,{signal:controller.signal});
-    if(!r.ok){const e=new Error(r.status);e.status=r.status;throw e;}
-    return await r.json();
+    let r;
+    try{ r=await fetch(url,{signal:controller.signal}); }
+    catch(e){ if(MD&&MD.classifyFetchError){ try{ if(MD.classifyFetchError(url,e)) e.suspected429=true; }catch(_){} } throw e; }
+    if(!r.ok){ note('http'); const e=new Error(r.status);e.status=r.status;throw e; }
+    const body=await r.json(); note('ok'); return body;
   }finally{clearTimeout(timer);}
 }
 function marketRows(data){
@@ -1462,9 +1492,11 @@ async function loadAll(manual=false){
   }catch(e){
     state.liveData=false;
     $('#dot').classList.add('err');
-    if(e&&e.status===429){ mon.backoff=Math.min((mon.backoff||1)*2,8); mon.left=mon.iv*mon.backoff;
+    const limited=!!(e&&(e.status===429||e.suspected429===true));
+    if(limited){ mon.backoff=Math.min((mon.backoff||1)*2,8); mon.left=mon.iv*mon.backoff;
       /* سهمیه‌ی CoinGecko بین واکشی اصلی و لایه‌ی غنی‌سازی مشترک است */
-      if(typeof MarketData!=='undefined'){ try{ MarketData.backoffOn(true); }catch(_){} } toast('⏳ محدودیت نرخ CoinGecko؛ بررسی بعدی با تأخیر انجام می‌شود',5000); } else { mon.backoff=1; }
+      if(typeof MarketData!=='undefined'){ try{ MarketData.backoffOn(true); }catch(_){} }
+      toast(e.status===429?'⏳ محدودیت نرخ CoinGecko؛ بررسی بعدی با تأخیر انجام می‌شود':'⏳ احتمالاً محدودیت نرخ CoinGecko (خطای شبکه پس از پاسخ‌های موفق)؛ بررسی بعدی با تأخیر انجام می‌شود',5000); } else { mon.backoff=1; }
     let cache=null; try{ cache=JSON.parse(localStorage.getItem(LS_KEYS.cache)||'null'); }catch(_){ cache=null; }
     const age=cache?.t ? Date.now()-cache.t : Infinity;
     const cachedCoins=marketRows(cache?.coins);
@@ -1494,6 +1526,15 @@ function refreshModal(){
   state.modalCoin=current;
   // Do not replace focused calculator fields on a periodic refresh.
   $('#mshort').innerHTML=shortDetails(current);
+  /* نمودار ۷ روزه از c.a.prices همین چرخه ساخته می‌شود. قبلاً mainMeta (قیمت‌های
+     چرخه‌ی قبل) با سطوح تحلیل تازه دوباره رسم می‌شد و نمودار یک چرخه عقب می‌ماند.
+     استثنا: بازپخش کارنامه‌ی همین ارز. لایه‌ی بازپخش با «همان آرایه‌ی» قیمت
+     (rp.prices===prices) و اندیس‌های lo/hi/i روی آن کار می‌کند؛ عوض کردن سری زیر
+     پای بازپخش اندیس‌ها را جابه‌جا و لایه را خاموش می‌کرد. پس در بازپخش، سری
+     منجمد بازپخش حفظ می‌شود و پس از بستن بازپخش، رفرش بعدی سری تازه را می‌کشد. */
+  const rp=state.replay;
+  const replaying=!!(rp&&rp.id===current.id&&mainMeta&&rp.prices===mainMeta.prices);
+  if(state.tf===7&&!replaying&&Array.isArray(current.a?.prices)&&current.a.prices.length>=2){ loadAndDrawChart(); return; }
   if(mainMeta)drawMain(mainMeta.prices,mainMeta.times);
 }
 function renderAll(){ updateShortPlans(); renderShorts(); renderOverview(); renderHeatmap(); renderPulse(); renderFNG(); renderDual(); renderCmp(); renderBest(); renderChips(); renderList(); renderApiPreview(); renderSideTabs(); refreshModal(); }
@@ -2632,7 +2673,11 @@ function stopReplay(){
   state.replay=null;
   if(replayTimer){ clearInterval(replayTimer); replayTimer=null; }
   const bar=$('#replayBar'); if(bar){ bar.innerHTML=''; bar.style.display='none'; }
-  if($('#modal')&&$('#modal').classList.contains('open')&&mainMeta) drawMain(mainMeta.prices,mainMeta.times);
+  /* پس از بستن بازپخش، نمودار ۷ روزه به سری تازه‌ی همین چرخه برمی‌گردد (نه سری منجمد بازپخش) */
+  if($('#modal')&&$('#modal').classList.contains('open')){
+    if(state.tf===7&&state.modalCoin&&Array.isArray(state.modalCoin.a?.prices)&&state.modalCoin.a.prices.length>=2) loadAndDrawChart();
+    else if(mainMeta) drawMain(mainMeta.prices,mainMeta.times);
+  }
 }
 function renderReplayBar(){
   const bar=$('#replayBar'); if(!bar) return;

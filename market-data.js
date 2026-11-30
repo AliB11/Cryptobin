@@ -251,16 +251,69 @@
   /* ------------------------- شبکه ------------------------- */
   /* هر خطا به شیء {__error:true, status} تبدیل می‌شود تا مصرف‌کننده هیچ‌گاه
      به try/catch نیاز نداشته باشد و پیام خطای شبکه به منطق تحلیل نفوذ نکند. */
+  /* 429 بدون هدر CORS: CoinGecko پاسخ 429 را گاهی بدون Access-Control-Allow-Origin
+     می‌فرستد؛ مرورگر آن را به TypeError («Failed to fetch») تبدیل می‌کند و برنامه
+     هرگز status=429 را نمی‌بیند — پس‌روی فعال نمی‌شد و همان سهمیه دوباره کوبیده می‌شد.
+     تشخیص محافظه‌کارانه است و فقط وقتی «احتمالاً محدودیت نرخ» می‌گوید که همه برقرار باشند:
+       ۱) مقصد api.coingecko.com باشد (نه alternative.me یا هر دامنه‌ی دیگر)؛
+       ۲) خطا از نوع شبکه (TypeError) باشد — نه timeout/Abort و نه پاسخ HTTP؛
+       ۳) مرورگر خودش را آنلاین بداند (navigator.onLine !== false)؛
+       ۴) یا در ۵ دقیقه‌ی اخیر یک پاسخ موفق از همین دامنه گرفته باشیم (پس شبکه سالم
+          بوده و افت ناگهانی، الگوی محدودیت نرخ است)، یا این دومین خطای شبکه‌ی
+          پیاپی باشد. خطاهای هم‌زمانِ یک چرخه (چند درخواست موازی) یک بار شمرده می‌شوند.
+     هر پاسخ HTTP (حتی خطا) یعنی سرور در دسترس است و شمارنده را صفر می‌کند. */
+  const CG_RE = /^https:\/\/api\.coingecko\.com\//i;
+  const NET = { SUSPECT_WINDOW: 5 * 60 * 1000, SAME_BURST: 10 * 1000, REPEAT: 2 };
+  const net = { lastOk:0, fails:0, lastFail:-Infinity };
+  function isNetworkError(e){
+    if(!e) return false;
+    if(e.name === 'AbortError' || e.name === 'TimeoutError') return false;
+    return e.name === 'TypeError' || e instanceof TypeError;
+  }
+  function browserOnline(){
+    const nav = root && root.navigator;
+    return !(nav && nav.onLine === false);
+  }
+  /* outcome: 'ok' | 'http' | 'network' | 'timeout'. خروجی: آیا این خطا «احتمالاً 429» است؟ */
+  function noteNet(url, outcome){
+    if(!CG_RE.test(String(url || ''))) return false;
+    const t = nowMs();
+    if(outcome === 'ok' || outcome === 'http'){ if(outcome === 'ok') net.lastOk = t; net.fails = 0; net.lastFail = -Infinity; return false; }
+    if(outcome !== 'network') return false;
+    if(t - net.lastFail >= NET.SAME_BURST) net.fails++;
+    net.lastFail = t;
+    if(!browserOnline()) return false;
+    const recentOk = net.lastOk > 0 && (t - net.lastOk) <= NET.SUSPECT_WINDOW;
+    return recentOk || net.fails >= NET.REPEAT;
+  }
+  /* برای app.js: خطای fetch را طبقه‌بندی و ثبت می‌کند. */
+  function classifyFetchError(url, e){
+    return noteNet(url, isNetworkError(e) ? 'network' : (e && (e.name === 'AbortError' || e.name === 'TimeoutError')) ? 'timeout' : 'other');
+  }
+  function netState(){ return { lastOk:net.lastOk, fails:net.fails }; }
+  function resetNet(){ net.lastOk = 0; net.fails = 0; net.lastFail = -Infinity; }
+  /* مصرف‌کننده: 429 واقعی یا 429 مشکوک (بدون CORS) هر دو مسیر پس‌روی را می‌گیرند. */
+  function isRateLimited(r){ return !!(r && r.__error && (r.status === 429 || r.suspected429 === true)); }
+
   async function getJSON(url, timeoutMs = 15000){
     if(!env.fetchImpl) return { __error:true, status:0 };
-    let timer = null;
+    let timer = null, r = null;
     try{
       const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
       if(ctrl) timer = setTimeout(() => ctrl.abort(), timeoutMs);
-      const r = await env.fetchImpl(url, ctrl ? { signal: ctrl.signal } : undefined);
-      if(!r || !r.ok) return { __error:true, status:(r && r.status) || 0 };
-      return await r.json();
+      r = await env.fetchImpl(url, ctrl ? { signal: ctrl.signal } : undefined);
     }catch(e){
+      if(timer) clearTimeout(timer);
+      const suspected = classifyFetchError(url, e);
+      return suspected ? { __error:true, status:0, network:true, suspected429:true } : { __error:true, status:0, network:isNetworkError(e) };
+    }
+    try{
+      if(!r || !r.ok){ noteNet(url, 'http'); return { __error:true, status:(r && r.status) || 0 }; }
+      const body = await r.json();
+      noteNet(url, 'ok');
+      return body;
+    }catch(e){
+      noteNet(url, 'http');
       return { __error:true, status:0 };
     }finally{ if(timer) clearTimeout(timer); }
   }
@@ -460,18 +513,31 @@
   /* کندل CoinGecko: [ms, open, high, low, close]. ردیف ناقص/منفی/معکوس
      دور ریخته می‌شود؛ اگر کمتر از ۳۰ کندل بماند، null — چون ATR روی ۵ کندل
      «داده» نیست، «توهم» است. */
+  /* سازگاری OHLC: باید low ≤ min(open, close) ≤ max(open, close) ≤ high باشد.
+     ناسازگاری کوچک (تا CANDLE_REPAIR_TOL نسبی — گرد کردن/تجمیع سمت سرور) ترمیم
+     می‌شود: high تا max(open,close) بالا و low تا min(open,close) پایین کشیده می‌شود.
+     ناسازگاری بزرگ‌تر یعنی ردیف خراب است و دور ریخته می‌شود — ترمیم آن دامنه‌ی
+     ساختگی می‌سازد و ATR/سوپرترند را منحرف می‌کند. ردیف با high<low هم حذف می‌شود.
+     زمان تکراری یا نامرتب هم حذف/مرتب می‌شود تا ATR روی ترتیب درست حساب شود. */
+  const CANDLE_REPAIR_TOL = 0.005;
   function rowsToCandles(rows){
     if(!Array.isArray(rows)) return null;
     const out = [];
     rows.forEach(r => {
       if(!Array.isArray(r) || r.length < 5) return;
-      const t = Number(r[0]), o = Number(r[1]), h = Number(r[2]), l = Number(r[3]), c = Number(r[4]);
+      const t = Number(r[0]), o = Number(r[1]), c = Number(r[4]);
+      let h = Number(r[2]), l = Number(r[3]);
       if(![t, o, h, l, c].every(Number.isFinite)) return;
       if(o <= 0 || c <= 0 || h <= 0 || l <= 0) return;
       if(h < l) return;
+      const top = Math.max(o, c), bot = Math.min(o, c);
+      if(h < top){ if((top - h) / top > CANDLE_REPAIR_TOL) return; h = top; }
+      if(l > bot){ if((l - bot) / bot > CANDLE_REPAIR_TOL) return; l = bot; }
       out.push([t, o, h, l, c]);
     });
-    return out.length >= 30 ? out : null;
+    out.sort((a, b) => a[0] - b[0]);
+    const uniq = out.filter((x, i) => i === 0 || x[0] !== out[i - 1][0]);
+    return uniq.length >= 30 ? uniq : null;
   }
   /* market_chart: [ms, price] و [ms, volume]. تطبیق دو آرایه با طول یکسان
      فرض نمی‌شود؛ ردیف‌های ناسالم حذف می‌شوند. */
@@ -481,9 +547,14 @@
     const n = Math.min(d.prices.length, d.total_volumes.length);
     for(let i = 0; i < n; i++){
       const p = Array.isArray(d.prices[i]) ? Number(d.prices[i][1]) : NaN;
-      const v = Array.isArray(d.total_volumes[i]) ? Number(d.total_volumes[i][1]) : NaN;
+      const rawV = Array.isArray(d.total_volumes[i]) ? d.total_volumes[i][1] : null;
+      /* Number(null) و Number('') صفرند؛ پس غایب بودن صریحاً NaN می‌شود */
+      const v = (rawV === null || rawV === undefined || rawV === '' || typeof rawV === 'boolean') ? NaN : Number(rawV);
       if(!Number.isFinite(p) || p <= 0) continue;
-      prices.push(p); volumes.push(Number.isFinite(v) && v >= 0 ? v : 0);
+      /* حجم نامعتبر/غایب = null («نمی‌دانیم»)، نه صفر. صفرِ ساختگی میانگین و انحراف
+         معیار حجم را پایین می‌کشید و volumeZ ساعت بعد را مصنوعی بالا می‌برد — یعنی
+         «تأیید حجم» جعلی برای شکست. مصرف‌کننده‌ها (Analytics.*) null را رد می‌کنند. */
+      prices.push(p); volumes.push(Number.isFinite(v) && v >= 0 ? v : null);
       times.push(Array.isArray(d.prices[i]) ? Number(d.prices[i][0]) : i);
     }
     return prices.length >= 48 ? { p:prices, v:volumes, t:times } : null;
@@ -496,8 +567,9 @@
     profile: profileKey, setProfile, profileLabel: () => profile().label, gapMs,
     canEnrich, noteCall, backoffOn, budgetState, restoreUsage, resetBudget,
     plan, next, fail, dropFromQueue, pendingCount, pendingIds, clearQueue,
-    getJSON, derivativesBySymbol, median, annualize, classifyCrowding,
+    getJSON, noteNet, classifyFetchError, isRateLimited, netState, resetNet, NET,
+    derivativesBySymbol, median, annualize, classifyCrowding,
     recordOi, oiChangePct, snapshot, pushHistory, globalTrend, loadHistory,
-    rowsToCandles, priceVolumeSeries
+    rowsToCandles, priceVolumeSeries, CANDLE_REPAIR_TOL
   };
 });
