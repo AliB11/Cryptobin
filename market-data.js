@@ -74,9 +74,16 @@
   }
   function drop(key){ try { env.storage && env.storage.removeItem(NS + key); } catch(e){} }
 
+  /* پر شدن سهمیه‌ی localStorage قبلاً بی‌صدا نادیده گرفته می‌شد: داده ذخیره نمی‌شد،
+     cacheAge همچنان null می‌ماند و همان ارز در هر چرخه دوباره واکشی می‌شد (سوزاندن
+     بودجه‌ی API). اکنون نیمی از قدیمی‌ترین‌های همان نوع حذف و یک بار دوباره تلاش می‌شود. */
   function cacheSet(kind, id, data){
-    write('cache:' + kind + ':' + id, { t: nowMs(), d: data });
-    cachePrune(kind, LIMITS[kind] || 40);
+    const key = 'cache:' + kind + ':' + id, rec = { t: nowMs(), d: data };
+    const max = LIMITS[kind] || 40;
+    let ok = write(key, rec);
+    if(!ok){ cachePrune(kind, Math.floor(max / 2)); ok = write(key, rec); }
+    cachePrune(kind, max);
+    return ok;
   }
   function cacheGet(kind, id, maxAge){
     const rec = read('cache:' + kind + ':' + id);

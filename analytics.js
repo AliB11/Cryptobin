@@ -43,16 +43,17 @@
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
   /* ------------------------- میانگین‌ها ------------------------- */
+  /* پنجره‌ی متحرک واقعی: مقدار نامعتبر داخل پنجره خروجی را null می‌کند.
+     نسخه‌ی قبلی مقدار خروجیِ پنجره را بی‌شرط کم می‌کرد؛ یک NaN کل ادامه‌ی سری را
+     NaN می‌کرد و رشته‌ی عددی («5») جمع را بی‌صدا منحرف می‌کرد. */
   function sma(values, period){
     if(!Array.isArray(values) || period < 1) return [];
     const out = [];
-    let sum = 0;
+    let sum = 0, bad = 0;
     for(let i = 0; i < values.length; i++){
-      const v = isNum(values[i]) ? values[i] : null;
-      if(v === null){ out.push(null); continue; }
-      sum += v;
-      if(i >= period) sum -= values[i - period];
-      out.push(i >= period - 1 ? sum / period : null);
+      if(isNum(values[i])) sum += values[i]; else bad++;
+      if(i >= period){ const o = values[i - period]; if(isNum(o)) sum -= o; else bad--; }
+      out.push(i >= period - 1 && bad === 0 && isNum(values[i]) ? sum / period : null);
     }
     return out;
   }
