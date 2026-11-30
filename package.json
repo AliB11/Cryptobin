@@ -1,6 +1,6 @@
 {
   "name": "cryptobin",
-  "version": "1.12.0",
+  "version": "1.13.0",
   "private": true,
   "description": "کریپتوبین — داشبورد فارسی تحلیل تکنیکال بازار رمزارز. کاملاً استاتیک و سمت کلاینت، بدون بک‌اند و بدون وابستگی نصب‌شدنی.",
   "homepage": "https://github.com/AliB11/Cryptobin#readme",
@@ -8,7 +8,7 @@
   "scripts": {
     "build": "node vercel-build.mjs",
     "start": "node tools/serve.mjs",
-    "test": "node tests/quality.test.mjs && node tests/gate.test.mjs && node tests/hardening.test.mjs && node tests/deep-review.test.mjs && node --test tests/analytics.test.mjs tests/marketdata.test.mjs tests/short.test.mjs && node tests/backtest.mjs",
+    "test": "node tests/quality.test.mjs && node tests/gate.test.mjs && node tests/hardening.test.mjs && node tests/deep-review.test.mjs && node tests/followup.test.mjs && node --test tests/analytics.test.mjs tests/marketdata.test.mjs tests/short.test.mjs && node tests/backtest.mjs",
     "test:quick": "node tests/quality.test.mjs && node tests/gate.test.mjs"
   },
   "engines": {
